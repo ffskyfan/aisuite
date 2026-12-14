@@ -485,8 +485,10 @@ class OpenaiProvider(Provider):
                 reasoning = {'effort': flat_effort, **(reasoning or {})}
             effort = reasoning.get('effort') if isinstance(reasoning, dict) else None
             if (
-                self._canonical_model_name(model).lower().startswith(('gpt-6.1-sol', 'gpt-6.2-sol', 'gpt-6.2-astra'))
-                and effort in ('none', 'minimal')
+                effort in ('none', 'minimal')
+                and self._canonical_model_name(model).lower().startswith(
+                    ('gpt-6.1-sol', 'gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.3-astra')
+                )
             ):
                 reasoning = {**reasoning, 'effort': 'low'}
                 effort = 'low'

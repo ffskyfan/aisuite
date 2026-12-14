@@ -8,7 +8,7 @@ from openai.types.responses import ResponseFunctionToolCall, ResponseReasoningIt
 from aisuite.providers.openai_provider import OpenaiProvider
 
 
-ALWAYS_REASONING_MODELS = ("gpt-6.1-sol", "gpt-6.2-sol", "gpt-6.2-astra")
+ALWAYS_REASONING_MODELS = ("gpt-6.1-sol", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.3-astra")
 
 
 @pytest.mark.asyncio
