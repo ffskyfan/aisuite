@@ -19,7 +19,7 @@ def _scalar(value):
 
 
 class OpenAIStreamDiagnostics(StreamActivity):
-    """Observe traffic without changing the stream's output or timeout policy."""
+    """Track network activity and model progress without emitting extra chunks."""
 
     def __init__(self, model, input_item_count, options):
         super().__init__()
@@ -38,6 +38,7 @@ class OpenAIStreamDiagnostics(StreamActivity):
         self.first_event_at = None
         self.last_event_at = None
         self.first_progress_at = None
+        self._last_completed_index = -1
         self._logged = False
 
     def attach_response(self, stream):
@@ -57,6 +58,9 @@ class OpenAIStreamDiagnostics(StreamActivity):
     def record_event(self, event):
         super().record_event(event)
         now = time.monotonic()
+        if not self.details["network_observed"]:
+            # A custom transport may expose only the SDK event iterator.
+            self.last_network_activity_at = now
         if self.first_event_at is None:
             self.first_event_at = now
         self.last_event_at = now
@@ -83,11 +87,20 @@ class OpenAIStreamDiagnostics(StreamActivity):
             "response.reasoning_text.delta": "reasoning_chars_received",
         }.get(event_type)
         delta = getattr(event, "delta", None)
+        # A reasoning item can finish without any visible summary. Only a new
+        # completed item counts, not pings, repeated statuses or duplicate events.
+        index = getattr(event, "output_index", None)
+        progressed = False
+        if event_type == "response.output_item.done" and type(index) is int and index > self._last_completed_index:
+            self._last_completed_index = index
+            progressed = True
         if field and isinstance(delta, str) and delta:
+            setattr(self, field, getattr(self, field) + len(delta))
+            progressed = True
+        if progressed:
             self.last_progress_at = now
             if self.first_progress_at is None:
                 self.first_progress_at = now
-            setattr(self, field, getattr(self, field) + len(delta))
 
     def snapshot(self):
         now = time.monotonic()

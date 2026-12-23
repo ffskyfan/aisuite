@@ -22,6 +22,7 @@ class EventBody(httpx.AsyncByteStream):
         self.block = block
         self.blocked = asyncio.Event()
         self.closed = False
+        self.close_count = 0
 
     async def __aiter__(self):
         for frame in self.frames:
@@ -32,6 +33,7 @@ class EventBody(httpx.AsyncByteStream):
 
     async def aclose(self):
         self.closed = True
+        self.close_count += 1
 
 
 def provider_for(body, status=200):
@@ -91,11 +93,13 @@ async def test_interrupted_stream_distinguishes_keepalives_events_and_buffered_t
     try:
         with caplog.at_level(logging.INFO, logger=LOGGER):
             stream = await create_stream(provider)
-            # Diagnostics must not activate the backend's different observed-stream timeouts.
-            assert not hasattr(stream, "stream_activity")
             pending = asyncio.create_task(stream.__anext__())
             await asyncio.wait_for(body.blocked.wait(), timeout=2)
             assert not pending.done()
+            activity = stream.stream_activity
+            assert activity.raw_chunks_received == len(body.frames)
+            assert activity.sdk_events_received == len(events)
+            assert (activity.last_progress_at is not None) == (TOOL_DELTA in events)
             pending.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await pending
@@ -112,9 +116,45 @@ async def test_interrupted_stream_distinguishes_keepalives_events_and_buffered_t
         assert summary["tool_input_chars_received"] == expected_tool_chars
         assert summary["has_model_progress"] == bool(expected_tool_chars)
         assert summary["text_chars_received"] == 0
-        assert body.closed
+        assert body.close_count == 1
     finally:
         await provider.aclose()
+
+
+@pytest.mark.asyncio
+async def test_unstarted_response_is_closed_once(caplog):
+    body = EventBody([], block=True)
+    provider = provider_for(body)
+    try:
+        with caplog.at_level(logging.INFO, logger=LOGGER):
+            stream = await create_stream(provider)
+            await stream.aclose()
+            await stream.aclose()
+        assert body.close_count == 1
+        assert summary_from(caplog)["outcome"] == "closed"
+        assert stream.stream_activity.raw_bytes_received == 0
+    finally:
+        await provider.aclose()
+
+
+def test_distinct_completed_items_advance_progress_without_exposing_content(monkeypatch):
+    activity = OpenAIStreamDiagnostics("test-model", 0, {})
+    clock = SimpleNamespace(monotonic=lambda: now)
+    monkeypatch.setattr("aisuite.framework.openai_stream_diagnostics.time", clock)
+    now = activity.started_at
+    activity.record_event(SimpleNamespace(type="response.output_item.added", output_index=0))
+    assert activity.last_progress_at is None
+    for index, advances in [(0, True), (0, False), (2, True), (1, False)]:
+        previous = activity.last_progress_at
+        now += 1
+        activity.record_event(SimpleNamespace(type="response.output_item.done", output_index=index))
+        assert activity.last_progress_at == (now if advances else previous)
+    previous = activity.last_progress_at
+    now += 1
+    activity.record_event(SimpleNamespace(type="response.in_progress"))
+    assert activity.last_progress_at == previous
+    assert activity.last_network_activity_at == now
+    assert activity.text_chars_received == activity.reasoning_chars_received == 0
 
 
 @pytest.mark.asyncio

@@ -21,6 +21,7 @@ from aisuite.framework.replay_payload import (
 )
 from aisuite.framework.stop_reason import stop_reason_manager
 from aisuite.framework.openai_stream_diagnostics import OpenAIStreamDiagnostics
+from aisuite.framework.stream_activity import ObservedAsyncStream
 from aisuite.providers.openai_tool_schema import project_function
 from aisuite.framework.content import (
     MultimodalCapabilities,
@@ -979,6 +980,19 @@ class OpenaiProvider(Provider):
                 raise
             diagnostics.attach_response(response)
             stream_usage = None
+            closed = False
+
+            async def close_response(outcome="closed", error=None):
+                # The SDK request is already open even if the consumer never
+                # starts iterating. Both exit paths must release it only once.
+                nonlocal closed
+                if closed:
+                    return
+                closed = True
+                try:
+                    diagnostics.log_summary(outcome, error)
+                finally:
+                    await self._close_stream_response(response)
 
             async def stream_gen():
                 outcome = "closed"
@@ -1100,11 +1114,9 @@ class OpenaiProvider(Provider):
                     outcome = "cancelled" if isinstance(error, asyncio.CancelledError) else "interrupted"
                     raise
                 finally:
-                    try:
-                        diagnostics.log_summary(outcome, stream_error)
-                    finally:
-                        await self._close_stream_response(response)
-            return stream_gen()
+                    await close_response(outcome, stream_error)
+
+            return ObservedAsyncStream(stream_gen(), diagnostics, close_response)
         else:
             resp = await self.client.responses.create(
                 model=model,
